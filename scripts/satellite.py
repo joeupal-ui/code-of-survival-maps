@@ -64,14 +64,16 @@ class Part:
     def __init__(self, n):
         self.path = f'{OUT}/{NAME}-{n}.mbtiles'
         if os.path.exists(self.path): os.remove(self.path)
-        self.db = sqlite3.connect(self.path); self.size = 0; self.zs = set()
+        self.db = sqlite3.connect(self.path); self.size = 0; self.zs = set(); self.box = None
         self.db.execute('CREATE TABLE metadata (name text, value text)')
         self.db.execute('CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob)')
     def add(self, t, data):
         z, x, y = t; self.zs.add(z); self.size += len(data)
+        b = bounds(z, x, y).bounds
+        self.box = b if self.box is None else (min(self.box[0], b[0]), min(self.box[1], b[1]), max(self.box[2], b[2]), max(self.box[3], b[3]))
         self.db.execute('INSERT INTO tiles VALUES (?,?,?,?)', (z, x, (2 ** z - 1) - y, data))
     def close(self):
-        b = poly.bounds
+        b = self.box or poly.bounds        # the area this file really covers, so a map reading several files can skip the rest
         meta = {'name': f'{ST} satellite', 'format': 'webp', 'type': 'baselayer', 'minzoom': min(self.zs), 'maxzoom': max(self.zs),
                 'bounds': ','.join(str(round(v, 5)) for v in b), 'center': f'{poly.centroid.x:.4f},{poly.centroid.y:.4f},{min(self.zs)}',
                 'attribution': ATTR}
