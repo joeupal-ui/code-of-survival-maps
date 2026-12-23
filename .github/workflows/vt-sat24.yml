@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 4
       matrix:
         slice: [6, 0, 1, 2, 3, 4, 5]
     steps:
@@ -24,7 +24,7 @@ jobs:
         run: |
           go install github.com/protomaps/go-pmtiles@latest && sudo cp $(go env GOPATH)/bin/go-pmtiles /usr/local/bin/pmtiles
           pip -q install shapely pillow
-          python3 scripts/satellite.py vermont 17 /tmp/sat outlines 2>&1 | tee /tmp/sat/../log.txt
+          python3 scripts/satellite.py vermont 17 /tmp/sat outlines 2>&1 | tee /tmp/sat-log.txt
           ls -la /tmp/sat
       - name: Upload to the release
         run: gh release upload maps-v1 /tmp/sat/*.pmtiles --clobber
