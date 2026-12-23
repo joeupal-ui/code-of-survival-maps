@@ -39,6 +39,13 @@ def items(bb, years=None):
     out = [(i['properties']['datetime'][:10], i['assets']['image']['href'], shape(i['geometry']), i['properties'].get('gsd')) for i in r]
     if years: out = [i for i in out if i[0][:4] in years]
     return sorted(out, key=lambda i: i[0][:4], reverse=True)
+def opened(href, gsd):
+    """0.3 m photos are read at their built-in half size (0.6 m): still finer than the 0.85 m map, and 4x less to download."""
+    u = href + '?' + token()
+    if (gsd or 0.6) < 0.5:
+        try: return rasterio.open(u, overview_level=0)
+        except Exception: pass
+    return rasterio.open(u)
 def read_block(bx, by, need, years=None):
     """RGB for block (bx, by), counted in blocks of B tiles at zoom Z, and which pixels have a photo."""
     n = 2 ** Z / B; size = B * 256; span = 2 * M / n
@@ -49,7 +56,7 @@ def read_block(bx, by, need, years=None):
         if left.is_empty or not geom.intersects(left): continue
         for a in range(4):
             try:
-                with rasterio.open(href + '?' + token()) as src, WarpedVRT(src, crs='EPSG:3857', transform=tr, width=size, height=size, resampling=Resampling.average if (gsd or 0.6) < 0.5 else Resampling.cubic, add_alpha=True) as v:
+                with opened(href, gsd) as src, WarpedVRT(src, crs='EPSG:3857', transform=tr, width=size, height=size, resampling=Resampling.cubic, add_alpha=True) as v:
                     g = geom.intersection(want).bounds            # only the part of the block this photo covers
                     X = lambda lo: (lo + 180) / 360 * 2 * M - M; Y = lambda la: math.asinh(math.tan(math.radians(la))) / math.pi * M
                     c0 = max(0, int((X(g[0]) - l) / span * size) - 40); c1 = min(size, int((X(g[2]) - l) / span * size) + 40)

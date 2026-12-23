@@ -1,0 +1,43 @@
+name: Sharp satellite
+# Sharp satellite photos (zoom 17, like Vermont's) for a state, in SLICES files plus one small file for the zoomed-out view.
+on:
+  workflow_dispatch:
+    inputs:
+      state: { required: true }
+      slices: { required: true }
+      years: { required: true }
+      only: { required: false, default: '', description: 'space-separated parts to redo, like: 3 low' }
+permissions: { contents: write }
+run-name: Sharp satellite ${{ inputs.state }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { parts: '${{ steps.p.outputs.parts }}' }
+    steps:
+      - id: p
+        run: |
+          if [ -n "$ONLY" ]; then L="$ONLY"; else L="low $(seq -s ' ' 0 $((N-1)))"; fi
+          echo "parts=$(echo $L | tr ' ' '\n' | jq -Rnc '[inputs]')" >> $GITHUB_OUTPUT
+        env: { ONLY: '${{ inputs.only }}', N: '${{ inputs.slices }}' }
+  part:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy: { fail-fast: false, matrix: { part: '${{ fromJson(needs.plan.outputs.parts) }}' } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Build ${{ inputs.state }} ${{ matrix.part }}
+        env: { SRC: naip, YEARS: '${{ inputs.years }}', SLICE: '${{ matrix.part }}', SLICES: '${{ inputs.slices }}', NAME: '${{ inputs.state }}-sharp1-${{ matrix.part }}', PROCS: '4' }
+        run: |
+          set -o pipefail
+          go install github.com/protomaps/go-pmtiles@latest && sudo cp $(go env GOPATH)/bin/go-pmtiles /usr/local/bin/pmtiles
+          pip -q install pillow numpy rasterio shapely opencv-python-headless
+          python3 -u scripts/sharp.py ${{ inputs.state }} /tmp/sat 2>&1 | tee /tmp/sat-log.txt
+          ls -la /tmp/sat
+      - name: Upload to the release
+        run: gh release upload maps-v1 /tmp/sat/*.pmtiles --clobber
+        env: { GH_TOKEN: '${{ github.token }}' }
