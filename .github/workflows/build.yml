@@ -1,0 +1,83 @@
+name: Build state map packs
+# Each state, cut to its real outline: OpenStreetMap basemap (Protomaps, street and trail level), terrain shading
+# (Mapterhorn) and USGS contour lines. Uploaded to the "maps-v1" release, where the Code of Survival app downloads them.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: build, cancel-in-progress: false }
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release view maps-v1 > /dev/null 2>&1 || gh release create maps-v1 --title "Map packs v1" --notes "Offline state maps for Code of Survival. Map data © OpenStreetMap contributors (ODbL), Protomaps, terrain © Mapterhorn, contours from USGS 3DEP (public domain)."
+        env: { GH_TOKEN: '${{ github.token }}' }
+  state:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        state: [new-hampshire, maine, massachusetts, connecticut, rhode-island, new-york, vermont]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Tools
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y gdal-bin libsqlite3-dev zlib1g-dev > /dev/null
+          go install github.com/protomaps/go-pmtiles@latest
+          pip -q install pyshp shapely
+          git clone -q --depth 1 https://github.com/felt/tippecanoe /tmp/tip && make -s -C /tmp/tip -j4 && sudo make -s -C /tmp/tip install
+      - name: Build ${{ matrix.state }}
+        run: |
+          set -e
+          ST=${{ matrix.state }}; PM=$(go env GOPATH)/bin/go-pmtiles; mkdir -p /tmp/out
+          BASE=""
+          for d in 0 1 2 3 4 5 6 7 8 9 10; do day=$(date -u -d "-$d day" +%Y%m%d); if curl -sfI "https://build.protomaps.com/$day.pmtiles" > /dev/null; then BASE="https://build.protomaps.com/$day.pmtiles"; break; fi; done
+          $PM extract "$BASE" /tmp/out/$ST.pmtiles --region=outlines/$ST.geojson --maxzoom=14 2>&1 | tail -1
+          $PM extract https://download.mapterhorn.com/planet.pmtiles /tmp/out/$ST-terrain.pmtiles --region=outlines/$ST.geojson --maxzoom=11 2>&1 | tail -1
+          OUTLINES=outlines bash scripts/contours.sh $ST /tmp/out
+          ls -la /tmp/out | tee /tmp/out/$ST-sizes.txt
+      - name: Upload to the release
+        run: gh release upload maps-v1 /tmp/out/*.pmtiles /tmp/out/*-sizes.txt --clobber
+        env: { GH_TOKEN: '${{ github.token }}' }
+
+  satellite:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { state: vermont, zoom: 16 }
+          - { state: new-hampshire, zoom: 14 }
+          - { state: maine, zoom: 14 }
+          - { state: massachusetts, zoom: 14 }
+          - { state: connecticut, zoom: 14 }
+          - { state: rhode-island, zoom: 14 }
+          - { state: new-york, zoom: 14 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Satellite photos for ${{ matrix.state }} (USGS / USDA NAIP, public domain)
+        run: |
+          go install github.com/protomaps/go-pmtiles@latest && sudo cp $(go env GOPATH)/bin/go-pmtiles /usr/local/bin/pmtiles
+          pip -q install shapely pillow
+          python3 scripts/satellite.py ${{ matrix.state }} ${{ matrix.zoom }} /tmp/sat outlines 2>&1 | tee /tmp/sat-${{ matrix.state }}.txt
+          mv /tmp/sat-${{ matrix.state }}.txt /tmp/sat/${{ matrix.state }}-satellite-sizes.txt
+      - name: Upload to the release
+        run: gh release upload maps-v1 /tmp/sat/*.pmtiles /tmp/sat/*-sizes.txt --clobber
+        env: { GH_TOKEN: '${{ github.token }}' }
