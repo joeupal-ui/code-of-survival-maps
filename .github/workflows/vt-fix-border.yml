@@ -1,0 +1,30 @@
+name: Vermont satellite border fix
+# Fill the blank (white) area past the state line in the Vermont 2024 photo files with USGS photos.
+# Reads vermont-sat24-sN.pmtiles from release maps-v1, writes vermont-sat24b-sN.pmtiles.
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        part: [s6, s0, s1, s2, s3, s4, s5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Fix ${{ matrix.part }}
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          pip -q install pmtiles opencv-python-headless numpy
+          mkdir -p /tmp/in /tmp/out
+          gh release download maps-v1 -p 'vermont-sat24-${{ matrix.part }}.pmtiles' -D /tmp/in
+          python3 scripts/fix-border.py /tmp/in/vermont-sat24-${{ matrix.part }}.pmtiles /tmp/out/vermont-sat24b-${{ matrix.part }}.pmtiles
+          ls -la /tmp/out
+      - name: Upload to the release
+        run: gh release upload maps-v1 /tmp/out/*.pmtiles --clobber
+        env: { GH_TOKEN: '${{ github.token }}' }
