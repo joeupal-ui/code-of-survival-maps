@@ -1,0 +1,10 @@
+SAMPLE massachusetts ma 42.36 -71.06 54s, 1365 tiles, KB/tile z17 5.72 lower 7.56
+SAMPLE connecticut ct 41.763 -72.685 62s, 1365 tiles, KB/tile z17 5.4 lower 6.76
+SAMPLE rhode-island naip 41.49 -71.31 350s, 1349 tiles, KB/tile z17 5.54 lower 6.67
+SAMPLE new-hampshire naip 43.7589 -71.6888 421s, 1365 tiles, KB/tile z17 6.12 lower 7.8
+SAMPLE new-york naip 44.2795 -73.9799 142s, 1365 tiles, KB/tile z17 5.47 lower 6.92
+SAMPLE connecticut ct 41.985 -73.45 485s, 1365 tiles, KB/tile z17 6.03 lower 6.66
+SAMPLE massachusetts ma 42.735 -72.75 604s, 1365 tiles, KB/tile z17 6.05 lower 7.4
+SAMPLE new-hampshire naip 45.25 -71.25 366s, 1365 tiles, KB/tile z17 6.95 lower 7.59
+SAMPLE connecticut ct 41.27 -72.6 373s, 1302 tiles, KB/tile z17 3.6 lower 3.58
+SAMPLE massachusetts ma 41.67 -70.0 359s, 1279 tiles, KB/tile z17 4.49 lower 5.63
