@@ -15,6 +15,17 @@ poly = shape(json.load(open(f'{OUTLINES}/{ST}.geojson'))['geometry']); P = prep(
 URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}'
 UA = {'User-Agent': 'CodeOfSurvival/0.1 (offline survival app by Express Solutions LLC; expresssolutions802@gmail.com)'}
 LIMIT = 1.8e9
+# Optional settings (environment):
+#   SRC=vcgi   Vermont's own 2024 state photos (VCGI, free and unrestricted), USGS where a tile is missing
+#   QUALITY    WebP quality (default 70)
+#   SLICE/SLICES  build one strip of the state's top zoom (0..SLICES-1), or SLICE=SLICES for all lower zooms
+#   NAME       file name start (default <state>-satellite)
+SRC = os.environ.get('SRC', 'usgs'); QUALITY = int(os.environ.get('QUALITY', '70'))
+SLICE, SLICES = int(os.environ.get('SLICE', '0')), int(os.environ.get('SLICES', '1'))
+NAME = os.environ.get('NAME', f'{ST}-satellite'); THREADS = int(os.environ.get('THREADS', '8'))
+VCGI = 'https://maps.vcgi.vermont.gov/arcgis/rest/services/EGC_services/IMG_VCGI_CLR_WM_CACHE/ImageServer/tile/{z}/{y}/{x}'
+ATTR = ('Aerial photos: Vermont 2024 orthoimagery (VCGI, free public use); USDA NAIP via USGS' if SRC == 'vcgi'
+        else 'Aerial photos: USDA NAIP via USGS The National Map (public domain)')
 os.makedirs(OUT, exist_ok=True)
 
 def bounds(z, x, y):
@@ -27,22 +38,31 @@ def tiles(z):
     return [(z, x, y) for x in range(int((minx + 180) / 360 * n), int((maxx + 180) / 360 * n) + 1)
             for y in range(ty(maxy), ty(miny) + 1) if P.intersects(bounds(z, x, y))]
 
-def fetch(t):
+def blank(im):
+    lo = [e[0] for e in im.getextrema()]; hi = [e[1] for e in im.getextrema()]
+    return max(hi) <= 8 or min(lo) >= 247          # all black or all white (no photo there)
+
+def fetch_from(url, t):
     z, x, y = t
     for a in range(6):
         try:
-            b = urllib.request.urlopen(urllib.request.Request(URL.format(z=z, x=x, y=y), headers=UA), timeout=60).read()
+            b = urllib.request.urlopen(urllib.request.Request(url.format(z=z, x=x, y=y), headers=UA), timeout=60).read()
             im = Image.open(io.BytesIO(b)).convert('RGB')
-            if im.getextrema() == ((0, 0), (0, 0), (0, 0)) or im.getextrema() == ((255, 255),) * 3: return t, None  # empty
-            o = io.BytesIO(); im.save(o, 'WEBP', quality=70, method=4); return t, o.getvalue()
+            return None if blank(im) else im
         except Exception as e:
-            if '404' in str(e): return t, None
+            if '404' in str(e) or '400' in str(e): return None
             time.sleep(2 * (a + 1))
-    print('gave up on', t, flush=True); return t, None
+    print('gave up on', t, url[:40], flush=True); return None
+
+def fetch(t):
+    im = fetch_from(VCGI, t) if SRC == 'vcgi' else None
+    if im is None: im = fetch_from(URL, t)
+    if im is None: return t, None
+    o = io.BytesIO(); im.save(o, 'WEBP', quality=QUALITY, method=4); return t, o.getvalue()
 
 class Part:
     def __init__(self, n):
-        self.path = f'{OUT}/{ST}-satellite-{n}.mbtiles'
+        self.path = f'{OUT}/{NAME}-{n}.mbtiles'
         if os.path.exists(self.path): os.remove(self.path)
         self.db = sqlite3.connect(self.path); self.size = 0; self.zs = set()
         self.db.execute('CREATE TABLE metadata (name text, value text)')
@@ -54,7 +74,7 @@ class Part:
         b = poly.bounds
         meta = {'name': f'{ST} satellite', 'format': 'webp', 'type': 'baselayer', 'minzoom': min(self.zs), 'maxzoom': max(self.zs),
                 'bounds': ','.join(str(round(v, 5)) for v in b), 'center': f'{poly.centroid.x:.4f},{poly.centroid.y:.4f},{min(self.zs)}',
-                'attribution': 'Aerial photos: USDA NAIP via USGS The National Map (public domain)'}
+                'attribution': ATTR}
         self.db.executemany('INSERT INTO metadata VALUES (?,?)', [(k, str(v)) for k, v in meta.items()])
         self.db.execute('CREATE UNIQUE INDEX t ON tiles (zoom_level, tile_column, tile_row)'); self.db.commit(); self.db.close()
         pm = self.path.replace('.mbtiles', '.pmtiles')
@@ -63,9 +83,13 @@ class Part:
 
 # Lower zooms first, then the top zoom in north-to-south rows, starting a new file before one passes 1.8 GB.
 work = [t for z in range(8, MAXZ + 1) for t in sorted(tiles(z), key=lambda t: (t[0], t[2], t[1]))]
+if SLICES > 1:
+    top = sorted({t[1] for t in work if t[0] == MAXZ}); cut = [top[len(top) * i // SLICES] for i in range(SLICES)] + [top[-1] + 1]
+    # SLICE = SLICES is the job for every zoom below the top one; 0..SLICES-1 are strips of the top zoom
+    work = [t for t in work if t[0] < MAXZ] if SLICE == SLICES else [t for t in work if t[0] == MAXZ and cut[SLICE] <= t[1] < cut[SLICE + 1]]
 print(f'{ST}: {len(work)} tiles to zoom {MAXZ}', flush=True)
 parts, cur, done = [], None, 0
-with ThreadPoolExecutor(8) as ex:
+with ThreadPoolExecutor(THREADS) as ex:
     for t, data in ex.map(fetch, work, chunksize=16):
         done += 1
         if done % 5000 == 0: print(f'  {done}/{len(work)}', flush=True)
@@ -77,4 +101,4 @@ with ThreadPoolExecutor(8) as ex:
 if cur: cur.close()
 # A single part is named <state>-satellite.pmtiles
 if len(parts) == 1:
-    os.rename(f'{OUT}/{ST}-satellite-1.pmtiles', f'{OUT}/{ST}-satellite.pmtiles'); print('renamed to', f'{ST}-satellite.pmtiles')
+    os.rename(f'{OUT}/{NAME}-1.pmtiles', f'{OUT}/{NAME}.pmtiles'); print('renamed to', f'{NAME}.pmtiles')
