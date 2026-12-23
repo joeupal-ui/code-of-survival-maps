@@ -1,0 +1,30 @@
+name: Vermont satellite low zooms (backup, split in 3)
+# Backup for vt-sat24 slice 6: zoom 16 in two strips (low0, low1) plus zooms 8-15 (low2).
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  sat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        slice: [2, 0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Build strip ${{ matrix.slice }}
+        env: { SRC: vcgi, QUALITY: '60', SLICE: '${{ matrix.slice }}', SLICES: '2', THREADS: '6', NAME: 'vermont-sat24-low${{ matrix.slice }}' }
+        run: |
+          go install github.com/protomaps/go-pmtiles@latest && sudo cp $(go env GOPATH)/bin/go-pmtiles /usr/local/bin/pmtiles
+          pip -q install shapely pillow
+          python3 scripts/satellite.py vermont 16 /tmp/sat outlines 2>&1 | tee /tmp/sat-log.txt
+          ls -la /tmp/sat
+      - name: Upload to the release
+        run: gh release upload maps-v1 /tmp/sat/*.pmtiles --clobber
+        env: { GH_TOKEN: '${{ github.token }}' }
