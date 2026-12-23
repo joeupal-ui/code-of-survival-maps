@@ -38,13 +38,23 @@ def blank_mask(img):
         out = m if out is None else (out | m)
     return out
 
+USGS_MAX_Z = 16     # USGS serves these photos to zoom 16; deeper tiles are cut from their zoom-16 parent
+
 def fetch(z, x, y):
+    """The same spot from USGS, 256x256, or None if USGS has no photo there."""
+    pz = min(z, USGS_MAX_Z); k = 2 ** (z - pz); px, py = x // k, y // k
     for a in range(5):
         try:
-            b = urllib.request.urlopen(urllib.request.Request(USGS.format(z=z, x=x, y=y), headers=UA), timeout=60).read()
+            b = urllib.request.urlopen(urllib.request.Request(USGS.format(z=pz, x=px, y=py), headers=UA), timeout=60).read()
             img = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
-            if img is not None:
-                return cv2.resize(img, (256, 256), interpolation=cv2.INTER_AREA) if img.shape[:2] != (256, 256) else img
+            if img is None:
+                return None
+            img = cv2.resize(img, (256, 256), interpolation=cv2.INTER_AREA) if img.shape[:2] != (256, 256) else img
+            if k > 1:      # the part of the parent tile this tile covers, enlarged
+                s = 256 // k; img = cv2.resize(img[(y % k) * s:(y % k + 1) * s, (x % k) * s:(x % k + 1) * s], (256, 256), interpolation=cv2.INTER_CUBIC)
+            if img.std() < 4 or blank_mask(img) is not None and blank_mask(img).mean() > 0.5:
+                return None   # USGS sends a plain square where it has no photo (Quebec, open water edges)
+            return img
         except Exception as e:
             if '404' in str(e):
                 return None
@@ -55,6 +65,9 @@ def fill(item, offline):
     (z, x, y), img, m = item
     soft = cv2.GaussianBlur(cv2.dilate(m.astype(np.uint8) * 255, np.ones((5, 5), np.uint8)), (7, 7), 0).astype(np.float32) / 255
     other = None if offline else fetch(z, x, y)
+    if other is not None:          # only fill where USGS has a photo; anything still blank becomes see-through
+        hole = blank_mask(other)
+        if hole is not None: other = None if hole.mean() > 0.5 else other
     if other is None:                 # nothing to fill with: make the blank area see-through instead
         rgba = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
         rgba[:, :, 3] = ((1 - soft) * 255).astype(np.uint8)
