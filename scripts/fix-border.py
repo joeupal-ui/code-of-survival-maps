@@ -75,6 +75,12 @@ def fill(item, offline):
         return (z, x, y), enc.tobytes(), 'clear'
     k = soft[:, :, None]
     out = (img.astype(np.float32) * (1 - k) + other.astype(np.float32) * k).astype(np.uint8)
+    left = blank_mask(out)            # still blank where neither has a photo (Canada): see-through there
+    if left is not None:
+        cut = cv2.GaussianBlur(cv2.dilate(left.astype(np.uint8) * 255, np.ones((5, 5), np.uint8)), (7, 7), 0)
+        rgba = cv2.cvtColor(out, cv2.COLOR_BGR2BGRA); rgba[:, :, 3] = 255 - cut
+        ok, enc = cv2.imencode('.webp', rgba, [cv2.IMWRITE_WEBP_QUALITY, QUALITY])
+        return (z, x, y), enc.tobytes(), 'filled+clear'
     ok, enc = cv2.imencode('.webp', out, [cv2.IMWRITE_WEBP_QUALITY, QUALITY])
     return (z, x, y), enc.tobytes(), 'filled'
 
@@ -97,7 +103,7 @@ def main():
         if n % 20000 == 0:
             print(f'  read {n} tiles, {len(todo)} with a blank edge', flush=True)
     print(f'{src}: {n} tiles, {len(todo)} need filling', flush=True)
-    counts = {'filled': 0, 'clear': 0}
+    counts = {'filled': 0, 'filled+clear': 0, 'clear': 0}
     with ThreadPoolExecutor(8) as ex:
         for (z, x, y), data, how in ex.map(lambda it: fill(it, offline), todo):
             tiles[zxy_to_tileid(z, x, y)] = data; counts[how] += 1
