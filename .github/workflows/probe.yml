@@ -4,12 +4,19 @@ permissions: { contents: write }
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip -q install pillow numpy rasterio shapely && python3 scripts/probe.py
       - run: |
-          cd out && git init -q && git checkout -q -b probe && git add . && git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "Photo source samples"
+          pip -q install pillow numpy rasterio shapely opencv-python-headless; mkdir -p out
+          s() { SRC=$1 YEARS=$2 timeout 900 python3 scripts/sharp.py $3 out sample $4 $5 >> out/log.txt 2>&1; }
+          (s naip 2023,2021 new-hampshire 43.7589 -71.6888; s naip 2023,2021 new-hampshire 45.25 -71.25) &
+          (s ma 2023,2021 massachusetts 42.36 -71.06; s ma 2023,2021 massachusetts 42.735 -72.75; s ma 2023,2021 massachusetts 41.67 -70.0) &
+          (s ct 2023,2021 connecticut 41.763 -72.685; s ct 2023,2021 connecticut 41.985 -73.45; s ct 2023,2021 connecticut 41.27 -72.6) &
+          (s naip 2023,2021 rhode-island 41.49 -71.31; s naip 2024,2022 new-york 44.2795 -73.9799) &
+          wait; cat out/log.txt
+      - run: |
+          cd out && git init -q && git checkout -q -b probe && git add . && git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "Photo samples"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" probe
