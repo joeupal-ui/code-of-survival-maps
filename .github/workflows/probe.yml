@@ -9,7 +9,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip -q install pillow && python3 scripts/probe.py
+      - run: pip -q install pillow numpy rasterio shapely && python3 scripts/probe.py
       - run: |
           cd out && git init -q && git checkout -q -b probe && git add . && git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "Photo source samples"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" probe
