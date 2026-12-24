@@ -1,0 +1,24 @@
+name: Zoomed-out photos
+# Rebuilds each state's zoomed-out photos from its own sharp ones.
+on:
+  workflow_dispatch:
+    inputs:
+      states: { required: true, description: 'JSON list, like [{"s":"maine","n":16}]' }
+permissions: { contents: write }
+jobs:
+  low:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { st: '${{ fromJson(inputs.states) }}' } }
+    name: ${{ matrix.st.s }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: |
+          go install github.com/protomaps/go-pmtiles@latest && sudo cp $(go env GOPATH)/bin/go-pmtiles /usr/local/bin/pmtiles
+          pip -q install pmtiles pillow numpy rasterio shapely opencv-python-headless
+          python3 -u scripts/lowzoom.py ${{ matrix.st.s }} ${{ matrix.st.n }} /tmp/sat && gh release upload maps-v1 /tmp/sat/*-low.pmtiles --clobber
+        env: { GH_TOKEN: '${{ github.token }}' }
