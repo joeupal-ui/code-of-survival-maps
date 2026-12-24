@@ -77,7 +77,7 @@ def read_block_sure(bx, by, years=()):
     import cv2
     n = 2 ** Z / B; size = B * 256; span = 2 * M / n
     l, t = -M + bx * span, M - by * span; tr = from_bounds(l, t - span, l + span, t, size, size)
-    img = np.zeros((size, size, 3), np.uint8); got = np.zeros((size, size), bool); rim = np.zeros((size, size, 3), np.uint8); has = np.zeros((size, size), bool)
+    img = np.zeros((size, size, 3), np.uint8); got = np.zeros((size, size), bool); rim = np.zeros((size, size, 3), np.uint8); has = np.zeros((size, size), bool); dark = np.zeros((size, size), bool)
     want = box(*ll(int(round(math.log2(n))), bx, by))
     X = lambda lo: (lo + 180) / 360 * 2 * M - M; Y = lambda la: math.asinh(math.tan(math.radians(la))) / math.pi * M
     its = items(want.bounds); rank = lambda i: (years.index(i[0][:4]) if i[0][:4] in years else 50, -int(i[0][:4]))
@@ -94,9 +94,14 @@ def read_block_sure(bx, by, years=()):
             except Exception as e:
                 if a == 3: raise
                 time.sleep(4 * (a + 1))
-        full = (d[3] > 250) & (d[:3].max(axis=0) > 0); px = np.moveaxis(d[:3], 0, -1); s = np.s_[r0:r1, c0:c1]
+        full = (d[3] > 250) & (d[:3].max(axis=0) > 0); dark[r0:r1, c0:c1] |= (d[3] > 250) & ~full; px = np.moveaxis(d[:3], 0, -1); s = np.s_[r0:r1, c0:c1]
         inner = cv2.erode(np.pad(full, 1, mode='edge').astype(np.uint8), np.ones((9, 9), np.uint8))[1:-1, 1:-1] > 0
         ok = inner & ~got[s]; img[s][ok] = px[ok]; got[s] |= ok
         ok = full & ~has[s]; rim[s][ok] = px[ok]; has[s] |= ok
-    left = has & ~got; img[left] = rim[left]
-    return img, got | has
+    left = has & ~got; img[left] = rim[left]; got |= has
+    # deep ponds can be pure black in a photo: small black spots are water, big ones are a photo's empty margin
+    pond = dark & ~got
+    if pond.any():
+        k, lab, st, _ = cv2.connectedComponentsWithStats(pond.astype(np.uint8), connectivity=8)
+        small = np.isin(lab, [i for i in range(1, k) if st[i, cv2.CC_STAT_AREA] < 300000]); img[small] = (12, 16, 20); got |= small
+    return img, got
