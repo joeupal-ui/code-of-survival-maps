@@ -70,3 +70,33 @@ def read_block(bx, by, need, years=None):
                 if a == 3: print('skipped', href.split('/')[-1], str(e)[:100], flush=True)
                 else: time.sleep(4 * (a + 1))
     return img, got
+
+def read_block_sure(bx, by, years=()):
+    """Like read_block, but trusts pixels, not the outlines in the catalog (some are a little bigger than the photo, which
+    left thin gaps). Uses every year if it has to, and trims each photo's rough edge where another one covers it."""
+    import cv2
+    n = 2 ** Z / B; size = B * 256; span = 2 * M / n
+    l, t = -M + bx * span, M - by * span; tr = from_bounds(l, t - span, l + span, t, size, size)
+    img = np.zeros((size, size, 3), np.uint8); got = np.zeros((size, size), bool); rim = np.zeros((size, size, 3), np.uint8); has = np.zeros((size, size), bool)
+    want = box(*ll(int(round(math.log2(n))), bx, by))
+    X = lambda lo: (lo + 180) / 360 * 2 * M - M; Y = lambda la: math.asinh(math.tan(math.radians(la))) / math.pi * M
+    its = items(want.bounds); rank = lambda i: (years.index(i[0][:4]) if i[0][:4] in years else 50, -int(i[0][:4]))
+    for day, href, geom, gsd in sorted(its, key=rank):
+        g = geom.bounds; pad = 300
+        c0 = max(0, int((X(g[0]) - l) / span * size) - pad); c1 = min(size, int((X(g[2]) - l) / span * size) + pad)
+        r0 = max(0, int((t - Y(g[3])) / span * size) - pad); r1 = min(size, int((t - Y(g[1])) / span * size) + pad)
+        if c1 <= c0 or r1 <= r0 or got[r0:r1, c0:c1].all(): continue
+        for a in range(4):
+            try:
+                with opened(href, gsd) as src, WarpedVRT(src, crs='EPSG:3857', transform=tr, width=size, height=size, resampling=Resampling.cubic, add_alpha=True) as v:
+                    d = v.read(indexes=[1, 2, 3, v.count], window=((r0, r1), (c0, c1)))
+                break
+            except Exception as e:
+                if a == 3: raise
+                time.sleep(4 * (a + 1))
+        full = (d[3] > 250) & (d[:3].max(axis=0) > 0); px = np.moveaxis(d[:3], 0, -1); s = np.s_[r0:r1, c0:c1]
+        inner = cv2.erode(np.pad(full, 1, mode='edge').astype(np.uint8), np.ones((9, 9), np.uint8))[1:-1, 1:-1] > 0
+        ok = inner & ~got[s]; img[s][ok] = px[ok]; got[s] |= ok
+        ok = full & ~has[s]; rim[s][ok] = px[ok]; has[s] |= ok
+    left = has & ~got; img[left] = rim[left]
+    return img, got | has

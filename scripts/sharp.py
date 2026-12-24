@@ -45,7 +45,9 @@ def tile(src, z, x, y):
             time.sleep(2 * (a + 1))
 
 def block_rgba(bx, by):
-    if SRC == 'naip':
+    if SURE:
+        img, got = usgs_fill(bx, by, *naip.read_block_sure(bx, by, YEARS))
+    elif SRC == 'naip':
         img, got = naip.read_block(bx, by, box(-180, -80, 180, 80), YEARS)
     else:
         img = np.zeros((8192, 8192, 3), np.uint8); got = np.zeros((8192, 8192), bool)
@@ -74,6 +76,25 @@ def block_rgba(bx, by):
             img[f] = im2[f]; got |= f
     return np.dstack([img, got.astype(np.uint8) * 255])
 
+def usgs_fill(bx, by, img, got):
+    """Last resort for a gap no NAIP file covers: USGS's own mosaic (zoom 16)."""
+    small = ~got[::32, ::32]
+    if not small.any() and got.all(): return img, got
+    for i in range(16):
+        for j in range(16):
+            s = np.s_[j * 512:j * 512 + 512, i * 512:i * 512 + 512]
+            if got[s].all() or not P.intersects(box(*naip.ll(16, bx * 16 + i, by * 16 + j))): continue
+            t = tile('usgs', 16, bx * 16 + i, by * 16 + j)
+            if t is None: continue
+            t = cv2.resize(t[:, :, :3], (512, 512), interpolation=cv2.INTER_CUBIC); ok = ~got[s]
+            for near in (np.all(t >= 246, axis=2), np.all(t <= 6, axis=2)):       # its own no-photo area
+                n, lab, st, _ = cv2.connectedComponentsWithStats(near.astype(np.uint8), connectivity=4)
+                for k in range(1, n):
+                    if st[k, cv2.CC_STAT_AREA] > 1500: ok &= cv2.dilate((lab == k).astype(np.uint8), np.ones((9, 9), np.uint8)) == 0
+            img[s][ok] = t[ok]; got[s] |= ok
+    return img, got
+
+SURE = False        # repair pass: check real pixels, use every year
 def enc(t, cap):
     """WebP near cap bytes: busy woods get squeezed more than towns, where the detail matters."""
     rgb, a = t[:, :, :3], t[:, :, 3]
@@ -87,7 +108,8 @@ def enc(t, cap):
         if len(out) <= cap: break
     return out
 
-def do_block(b):
+def do_block(b, sure=False):
+    global SURE; SURE = sure
     bx, by = b; cv2.setNumThreads(1); a = time.time()
     big = block_rgba(bx, by); out = []; z = 17
     while True:
@@ -160,6 +182,43 @@ if __name__ == '__main__':
                     d = enc(t, 14000) if t is not None else None
                     if d: o.add([(z, x, y, d)])
         o.close(); sys.exit()
+    if len(sys.argv) > 3 and sys.argv[3] == 'fix':
+        # Finished part in, repaired part out: every block with a see-through spot is built again the careful way.
+        from pmtiles.reader import Reader, MmapSource, all_tiles
+        T = {}; src = open(sys.argv[4], 'rb'); get = MmapSource(src)
+        for (z, x, y), d in all_tiles(get): T[(z, x, y)] = d
+        bl = sorted({(x, y) for z, x, y in T if z == 12} | {(x >> 5, y >> 5) for z, x, y in T if z == 17})
+        gap = lambda d: d is None or (lambda im: im.mode == 'RGBA' and np.array(im)[:, :, 3].min() < 250)(Image.open(io.BytesIO(d)))
+        def holes(b, T_, z=14):
+            k = 2 ** (z - 12); n = 0.0
+            for i in range(k):
+                for j in range(k):
+                    q = (z, b[0] * k + i, b[1] * k + j)
+                    if not P.intersects(box(*naip.ll(*q))): continue
+                    d = T_.get(q)
+                    if d is None: n += 1
+                    else:
+                        im = Image.open(io.BytesIO(d))
+                        if im.mode == 'RGBA': n += float((np.array(im)[:, :, 3] < 128).mean())
+            return n
+        todo = [(b, h) for b in bl for h in [holes(b, T)] if h > 0]
+        # a gap too thin to show at zoom 14 still leaves see-through pixels at zoom 17
+        seen = {b for b, _ in todo}
+        thin = {(x >> 5, y >> 5) for (z, x, y), d in T.items() if z == 17 and (x >> 5, y >> 5) not in seen and gap(d)}
+        todo += [(b, 0.001) for b in sorted(thin)]
+        print(f'{NAME}: {len(bl)} blocks, {len(todo)} with see-through spots ({len(thin)} thin)', flush=True)
+        a = time.time(); before = after = 0
+        with ProcessPoolExecutor(PROCS) as ex:
+            f = {ex.submit(do_block, b, True): (b, h) for b, h in todo}
+            for i, r in enumerate(as_completed(f), 1):
+                b, h = f[r]; _, rows, _ = r.result(); new = {(z, x, y): d for z, x, y, d in rows}; h2 = holes(b, new); before += h; after += h2
+                if h2 <= h:
+                    for q in [q for q in T if q[1] >> (q[0] - 12) == b[0] and q[2] >> (q[0] - 12) == b[1]]: del T[q]
+                    T.update(new)
+                lo0, la0, lo1, la1 = naip.ll(12, *b)
+                if h2 > 0: print(f'  still open {(la0 + la1) / 2:.3f},{(lo0 + lo1) / 2:.3f}: {h:.2f} -> {h2:.2f} of 16', flush=True)
+        o = Out(NAME); o.add([(z, x, y, d) for (z, x, y), d in sorted(T.items())]); o.close()
+        print(f'FIXED {NAME}: see-through area {before:.2f} -> {after:.2f}, {(time.time() - a) / 60:.0f} min', flush=True); sys.exit()
     B = blocks(); w = [poly.intersection(box(*naip.ll(12, *b))).area + 1e-5 for b in B]; c = np.cumsum(w) / sum(w); S = int(SLICE)
     todo = [b for b, k in zip(B, c) if (S / SLICES < k <= (S + 1) / SLICES + (1e-9 if S == SLICES - 1 else 0))]
     print(f'{ST} {SRC} part {S + 1} of {SLICES}: {len(todo)} of {len(B)} blocks', flush=True)

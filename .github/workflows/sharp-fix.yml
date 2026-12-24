@@ -1,0 +1,45 @@
+name: Sharp satellite repair
+# Checks every finished part for see-through spots and rebuilds those blocks from every year of photos.
+on:
+  workflow_dispatch:
+    inputs:
+      state: { required: true }
+      slices: { required: true }
+      years: { required: true }
+      only: { required: false, default: '', description: 'space-separated parts to redo, like: 3 low' }
+permissions: { contents: write }
+run-name: Repair ${{ inputs.state }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { parts: '${{ steps.p.outputs.parts }}' }
+    steps:
+      - id: p
+        run: |
+          if [ -n "$ONLY" ]; then L="$ONLY"; else L="$(seq -s ' ' 0 $((N-1)))"; fi
+          echo "parts=$(echo $L | tr ' ' '\n' | jq -Rnc '[inputs]')" >> $GITHUB_OUTPUT
+        env: { ONLY: '${{ inputs.only }}', N: '${{ inputs.slices }}' }
+  part:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy: { fail-fast: false, matrix: { part: '${{ fromJson(needs.plan.outputs.parts) }}' } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Build ${{ inputs.state }} ${{ matrix.part }}
+        env: { SRC: naip, YEARS: '${{ inputs.years }}', SLICE: '${{ matrix.part }}', SLICES: '${{ inputs.slices }}', NAME: '${{ inputs.state }}-sharp1-${{ matrix.part }}', PROCS: '3', GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -o pipefail
+          go install github.com/protomaps/go-pmtiles@latest && sudo cp $(go env GOPATH)/bin/go-pmtiles /usr/local/bin/pmtiles
+          pip -q install pmtiles pillow numpy rasterio shapely opencv-python-headless
+          sudo mkdir -p /mnt/in /mnt/sat && sudo chown $USER /mnt/in /mnt/sat && ln -s /mnt/sat /tmp/sat
+          gh release download maps-v1 -p "$NAME.pmtiles" -D /mnt/in
+          python3 -u scripts/sharp.py ${{ inputs.state }} /tmp/sat fix /mnt/in/$NAME.pmtiles 2>&1 | tee /tmp/sat-log.txt
+          ls -la /tmp/sat
+      - name: Upload to the release
+        run: gh release upload maps-v1 /tmp/sat/*.pmtiles --clobber
+        env: { GH_TOKEN: '${{ github.token }}' }
