@@ -88,12 +88,19 @@ def read_block_sure(bx, by, years=()):
         if c1 <= c0 or r1 <= r0 or got[r0:r1, c0:c1].all(): continue
         for a in range(4):
             try:
-                with opened(href, gsd) as src, WarpedVRT(src, crs='EPSG:3857', transform=tr, width=size, height=size, resampling=Resampling.cubic, add_alpha=True) as v:
-                    d = v.read(indexes=[1, 2, 3, v.count], window=((r0, r1), (c0, c1)))
+                with opened(href, gsd) as src:
+                    # some years label their infrared band as see-through: ignore that and go by the picture itself
+                    own = any(c.name == 'alpha' for c in src.colorinterp)
+                    with WarpedVRT(src, crs='EPSG:3857', transform=tr, width=size, height=size, resampling=Resampling.cubic, **({} if own else {'add_alpha': True})) as v:
+                        w = ((r0, r1), (c0, c1))
+                        if own: d = v.read(indexes=[1, 2, 3], window=w); d = np.concatenate([d, (d.max(axis=0, keepdims=True) > 0).astype(np.uint8) * 255])
+                        else: d = v.read(indexes=[1, 2, 3, v.count], window=w)
                 break
             except Exception as e:
-                if a == 3: raise
-                time.sleep(4 * (a + 1))
+                d = None
+                if a == 3: print('skipped', href.split('/')[-1], str(e)[:120], flush=True)
+                else: time.sleep(4 * (a + 1))
+        if d is None: continue
         full = (d[3] > 250) & (d[:3].max(axis=0) > 0); dark[r0:r1, c0:c1] |= (d[3] > 250) & ~full; px = np.moveaxis(d[:3], 0, -1); s = np.s_[r0:r1, c0:c1]
         inner = cv2.erode(np.pad(full, 1, mode='edge').astype(np.uint8), np.ones((9, 9), np.uint8))[1:-1, 1:-1] > 0
         ok = inner & ~got[s]; img[s][ok] = px[ok]; got[s] |= ok
