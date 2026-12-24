@@ -1,5 +1,6 @@
 """Rebuilds a state's zoomed-out photos (zoom 8-11) from its own sharp ones, so zooming in never changes the picture.
-Usage: python3 scripts/lowzoom.py <state> <parts> <outdir>      USGS only fills what the sharp photos don't cover."""
+Usage: python3 scripts/lowzoom.py <state> <parts> <outdir>
+Past the state's photos (Canada, ocean) the picture is see-through. USGS is not used: its zoomed-out tiles are white there."""
 import io, os, subprocess, sys
 import cv2, numpy as np
 from PIL import Image
@@ -32,10 +33,6 @@ while z > 8:
     T = up
     for (x, y), t in sorted(T.items()):
         if not sharp.P.intersects(box(*naip.ll(z, x, y))): continue
-        a = t[:, :, 3:].astype(np.float32) / 255
-        if a.min() < 0.98:                       # past the state's photos: USGS, so there is no blank edge
-            u = sharp.tile('usgs', z, x, y)
-            if u is not None: t = np.dstack([(t[:, :, :3] * a + u[:, :, :3] * (1 - a)).astype(np.uint8), np.maximum(t[:, :, 3], u[:, :, 3])])
         d = sharp.enc(t, 18000)
         if d: rows.append((z, x, y, d))
 o = sharp.Out(os.environ['NAME']); o.add(sorted(rows)); o.close()
